@@ -9,8 +9,8 @@ Zero runtime dependencies. Node 18 or newer.
 ## Install
 
 ```sh
-npx cupel            # run without installing
-npm i -D cupel       # or add it to a project
+npx github:1Aa1k/cupel          # run without installing
+npm i -D github:1Aa1k/cupel      # or add it to a project
 ```
 
 ## Usage
@@ -136,7 +136,7 @@ GitHub Actions step:
 - uses: actions/setup-node@v4
   with:
     node-version: 20
-- run: npx cupel --check
+- run: npx github:1Aa1k/cupel --check
 ```
 
 ## Limits
