@@ -82,6 +82,8 @@ src/app/signing.ts:6  createSign  rsa-sha256  [public-key]
 (exit code 1)
 ```
 
+Moving off RSA? Step-by-step guides: [replace RS256 JWTs](https://sproultech.com/rsa-exit/replace-rs256-jwt), [find every RSA use](https://sproultech.com/rsa-exit/find-rsa-in-code), and the [RSA exit plan](https://sproultech.com/rsa-exit).
+
 Narrow the check to what you are migrating off. `--forbid <alg>` and `--forbid-family <family>` are repeatable, and either one matching is a failure:
 
 ```
