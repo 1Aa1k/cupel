@@ -366,6 +366,81 @@ describe("bundled fixtures (test/fixtures)", () => {
   });
 });
 
+describe("--forbid-rsa", () => {
+  const rsaCases = [
+    ["rsa-sha256 createSign", 'import { createSign } from "node:crypto";\ncreateSign("RSA-SHA256");'],
+    ["RS256 jwt alg", 'import jwt from "jsonwebtoken";\njwt.sign(payload, key, { algorithm: "RS256" });'],
+    ["PS256 jwt alg", 'import jwt from "jsonwebtoken";\njwt.sign(payload, key, { algorithm: "PS256" });'],
+    ["publicEncrypt", 'import { publicEncrypt } from "node:crypto";\npublicEncrypt(key, buf);'],
+    ["privateDecrypt", 'import { privateDecrypt } from "node:crypto";\nprivateDecrypt(key, buf);'],
+    ["rsa-oaep", 'await crypto.subtle.importKey("jwk", jwk, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]);'],
+    ["generateKeyPair('rsa')", 'import { generateKeyPair } from "node:crypto";\ngenerateKeyPair("rsa", { modulusLength: 2048 }, cb);'],
+  ];
+  for (const [name, src] of rsaCases) {
+    it(`fails on ${name}`, () => {
+      write("a.ts", src);
+      const r = run(["--check", "--forbid-rsa"]);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /a\.ts:/);
+    });
+  }
+
+  const okCases = [
+    ["ed25519", 'import { generateKeyPair } from "node:crypto";\ngenerateKeyPair("ed25519", {}, cb);'],
+    ["sha256", 'import { createHash } from "node:crypto";\ncreateHash("sha256");'],
+    ["aes-256-gcm", 'import { createCipheriv } from "node:crypto";\ncreateCipheriv("aes-256-gcm", key, iv);'],
+  ];
+  for (const [name, src] of okCases) {
+    it(`passes on ${name}`, () => {
+      write("a.ts", src);
+      assert.equal(run(["--check", "--forbid-rsa"]).code, 0);
+    });
+  }
+
+  it("--forbid rsa alone misses rsa-sha256 (the gap this flag closes)", () => {
+    write("a.ts", 'createSign("RSA-SHA256");');
+    assert.equal(run(["--check", "--forbid", "rsa"]).code, 0);
+    assert.equal(run(["--check", "--forbid-rsa"]).code, 1);
+  });
+
+  it("ORs with --forbid and --forbid-family", () => {
+    write("a.ts", 'createHash("sha1");');
+    write("b.ts", 'createSign("RSA-SHA256");');
+    write("c.ts", 'createCipheriv("aes-256-gcm", k, iv);');
+    const r = run(["--check", "--forbid-rsa", "--forbid", "sha1"]);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /a\.ts/);
+    assert.match(r.out, /b\.ts/);
+    assert.doesNotMatch(r.out, /c\.ts/);
+    assert.match(run(["--check", "--forbid-rsa", "--forbid-family", "symmetric"]).out, /c\.ts/);
+  });
+
+  it("honours allowances", () => {
+    write("src/crypto/h.ts", 'createSign("RSA-SHA256");');
+    assert.equal(run(["--check", "--forbid-rsa", "--allow", "src/crypto"]).code, 0);
+  });
+
+  it('reads "forbidRsa": true from the config file', () => {
+    write("a.ts", 'createSign("RS256");\ncreateHash("sha256");');
+    write("cupel.config.json", JSON.stringify({ forbidRsa: true }));
+    const r = run(["--check"]);
+    assert.equal(r.code, 1);
+    assert.equal((r.out.match(/^a\.ts/gm) ?? []).length, 1);
+  });
+
+  it("rejects a non-boolean forbidRsa in config", () => {
+    write("cupel.config.json", JSON.stringify({ forbidRsa: "yes" }));
+    assert.equal(run(["--check"]).code, 2);
+  });
+
+  it("on the bundled fixtures flags only the RSA call site", () => {
+    const r = run(["--check", "--forbid-rsa"], FIXTURES);
+    assert.equal(r.code, 1);
+    assert.equal(r.out.trim().split("\n").length, 1);
+    assert.match(r.out, /src\/app\/signing\.ts:6/);
+  });
+});
+
 describe("untrusted input", () => {
   it("skips a minified bundle and a binary file instead of scanning them", () => {
     write("src/min.ts", `createCipheriv("aes-256-gcm",k,iv);${"x".repeat(25000)}`);

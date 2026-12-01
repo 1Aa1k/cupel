@@ -1,7 +1,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { FAMILIES, normaliseAlgorithm, scanRoots, toPosix } from "./scan.mjs";
+import { FAMILIES, classifyAlgorithm, normaliseAlgorithm, scanRoots, toPosix } from "./scan.mjs";
 import { formatJson, formatReport, formatText } from "./format.mjs";
 
 export const CONFIG_FILE = "cupel.config.json";
@@ -21,11 +21,13 @@ export const USAGE = `Usage: cupel [options] [path ...]
   --allow-file <p[:n]> file (or one line of it) where calls are allowed, repeatable
   --forbid <alg>      with --check, only fail on this algorithm (e.g. sha1), repeatable
   --forbid-family <f> with --check, only fail on this family (${FAMILIES.join(", ")}), repeatable
-                      (--forbid and --forbid-family together: fail on either)
+  --forbid-rsa        with --check, fail on any RSA form (rsa, rsa-sha256, RS256/PS256, rsa-oaep,
+                      rsa-pss, sha256WithRSAEncryption, publicEncrypt/privateDecrypt ...)
+                      (--forbid, --forbid-family and --forbid-rsa together: fail on any)
   --config <file>     config file (default: ./${CONFIG_FILE} if present)
   --help              show this text
 
-Config (${CONFIG_FILE}): { "allowDirs": [], "allowFiles": [], "forbid": [], "forbidFamilies": [], "paths": [] }
+Config (${CONFIG_FILE}): { "allowDirs": [], "allowFiles": [], "forbid": [], "forbidFamilies": [], "forbidRsa": false, "paths": [] }
 Flags given on the command line replace the same key from the config file.
 Suppress one site with a comment containing "cupel: ignore" on or directly above the line.
 
@@ -41,6 +43,7 @@ const OPTIONS = {
   "allow-file": { type: "string", multiple: true },
   forbid: { type: "string", multiple: true },
   "forbid-family": { type: "string", multiple: true },
+  "forbid-rsa": { type: "boolean" },
   config: { type: "string" },
   help: { type: "boolean" },
 };
@@ -59,18 +62,23 @@ function isAllowed(finding, dirs, files) {
   return files.some((a) => a.file === finding.file && (a.line === null || a.line === finding.line));
 }
 
+const RSA_IDS = new Set(["rsa-encryption", "rsa-signature", "rsa"]);
+
+/** True when the algorithm string classifies as any RSA form (table ids, not a separate regex). */
+export const isRsa = (algorithm) => RSA_IDS.has(classifyAlgorithm(algorithm)?.id);
+
 /**
- * Pure: findings outside the allowances. With `forbid` / `forbidFamilies` set, only
+ * Pure: findings outside the allowances. With `forbid` / `forbidFamilies` / `forbidRsa` set, only
  * findings using one of those algorithms or families count; with neither, every finding does.
  */
-export function findViolations(findings, { forbid = [], forbidFamilies = [], allowDirs = [], allowFiles = [] }) {
+export function findViolations(findings, { forbid = [], forbidFamilies = [], forbidRsa = false, allowDirs = [], allowFiles = [] }) {
   const algs = new Set(forbid.map(normaliseAlgorithm));
   const dirs = allowDirs.map(normDir);
   const files = allowFiles.map(parseAllowFile);
-  const narrowed = algs.size > 0 || forbidFamilies.length > 0;
+  const narrowed = algs.size > 0 || forbidFamilies.length > 0 || forbidRsa;
   return findings.filter((f) => {
     if (isAllowed(f, dirs, files)) return false;
-    return !narrowed || algs.has(f.algorithm) || forbidFamilies.includes(f.family);
+    return !narrowed || algs.has(f.algorithm) || forbidFamilies.includes(f.family) || (forbidRsa && isRsa(f.algorithm));
   });
 }
 
@@ -90,6 +98,9 @@ function loadConfig(cwd, explicit) {
     if (cfg[key] !== undefined && !(Array.isArray(cfg[key]) && cfg[key].every((x) => typeof x === "string"))) {
       throw new Error(`${path.basename(file)}: "${key}" must be an array of strings`);
     }
+  }
+  if (cfg.forbidRsa !== undefined && typeof cfg.forbidRsa !== "boolean") {
+    throw new Error(`${path.basename(file)}: "forbidRsa" must be true or false`);
   }
   return cfg;
 }
@@ -120,6 +131,7 @@ export function main(argv, { cwd = process.cwd(), out = console.log, err = conso
     allowFiles: values["allow-file"] ?? cfg.allowFiles ?? [],
     forbid: values.forbid ?? cfg.forbid ?? [],
     forbidFamilies: values["forbid-family"] ?? cfg.forbidFamilies ?? [],
+    forbidRsa: values["forbid-rsa"] ?? cfg.forbidRsa ?? false,
   };
   const badFamily = rules.forbidFamilies.find((f) => !FAMILIES.includes(f));
   if (badFamily) {

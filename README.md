@@ -92,6 +92,14 @@ src/app/signing.ts:6  createSign  rsa-sha256  [public-key]
 (exit code 1)
 ```
 
+`--forbid rsa` only matches the exact string `rsa`. To catch every RSA form (`rsa-sha256`, `RS256`/`PS256`, `rsa-oaep`, `rsa-pss`, `sha256WithRSAEncryption`, and `publicEncrypt`/`privateDecrypt`, which imply RSA), use `--forbid-rsa`. It ORs with `--forbid` and `--forbid-family`. In the fixtures the `ed25519` key passes and only the `RSA-SHA256` signer fails:
+
+```
+$ cupel --check --forbid-rsa
+src/app/signing.ts:6  createSign  rsa-sha256  [public-key]
+(exit code 1)
+```
+
 ### Flags
 
 | Flag | Meaning |
@@ -106,6 +114,7 @@ src/app/signing.ts:6  createSign  rsa-sha256  [public-key]
 | `--allow-file <path[:line]>` | One file, or one line of it, where calls are allowed, repeatable |
 | `--forbid <alg>` | With `--check`, fail only on this algorithm, repeatable |
 | `--forbid-family <family>` | With `--check`, fail only on this family (`public-key`, `symmetric`, `hash`, `kdf`), repeatable |
+| `--forbid-rsa` | With `--check`, fail on any RSA form: `rsa`, `rsa-sha256`, `RS256`/`PS256`, `rsa-oaep`, `rsa-pss`, `sha256WithRSAEncryption`, `publicEncrypt`/`privateDecrypt` |
 | `--config <file>` | Config file (default `./cupel.config.json`) |
 
 Exit codes: 0 ok, 1 violations or scan errors in `--check`, 2 bad usage.
@@ -122,11 +131,12 @@ Suppress a single site with a comment containing `cupel: ignore` on the same lin
   "allowFiles": ["src/legacy/password.ts"],
   "forbid": [],
   "forbidFamilies": [],
+  "forbidRsa": false,
   "paths": ["src"]
 }
 ```
 
-`allowDirs` is where your crypto helper module lives. With no `--forbid` or `--forbid-family`, every call site outside the allowances fails the check.
+`allowDirs` is where your crypto helper module lives. With no `--forbid`, `--forbid-family` or `--forbid-rsa` (`"forbidRsa": true`), every call site outside the allowances fails the check.
 
 ## CI
 
