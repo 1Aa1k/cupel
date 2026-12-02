@@ -1,7 +1,7 @@
 {
   "name": "cupel",
   "version": "0.3.0",
-  "description": "Find every crypto call in your JS/TS codebase so you can swap any algorithm fast: hashes, signatures, encryption.",
+  "description": "Find every crypto call in your JS/TS, Python, Go and Java codebase so you can swap any algorithm fast: hashes, signatures, encryption.",
   "type": "module",
   "bin": {
     "cupel": "bin/cupel.mjs"
