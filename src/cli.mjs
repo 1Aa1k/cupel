@@ -3,6 +3,9 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { FAMILIES, classifyAlgorithm, normaliseAlgorithm, scanRoots, toPosix } from "./scan.mjs";
 import { formatJson, formatReport, formatText } from "./format.mjs";
+import { toCbom } from "./cbom.mjs";
+import { toSarif } from "./sarif.mjs";
+import { loadBaseline, newFindings, writeBaseline } from "./baseline.mjs";
 
 export const CONFIG_FILE = "cupel.config.json";
 
@@ -24,10 +27,19 @@ export const USAGE = `Usage: cupel [options] [path ...]
   --forbid-rsa        with --check, fail on any RSA form (rsa, rsa-sha256, RS256/PS256, rsa-oaep,
                       rsa-pss, sha256WithRSAEncryption, publicEncrypt/privateDecrypt ...)
                       (--forbid, --forbid-family and --forbid-rsa together: fail on any)
+  --forbid-quantum-vulnerable
+                      with --check, fail on any quantum-vulnerable algorithm (RSA, ECDSA, EdDSA,
+                      DH, ECDH, X25519 ...); ORs with the other --forbid flags
+  --cbom              print a CycloneDX 1.6 CBOM (JSON) of the algorithms found (implies --crypto)
+  --sarif             print SARIF 2.1.0 for GitHub code scanning (implies --crypto); with --check,
+                      only the findings --check would fail
+  --write-baseline <file>
+                      write the current findings to <file> as the accepted baseline (implies --crypto)
+  --baseline <file>   with --check, fail only on findings not in the baseline file
   --config <file>     config file (default: ./${CONFIG_FILE} if present)
   --help              show this text
 
-Config (${CONFIG_FILE}): { "allowDirs": [], "allowFiles": [], "forbid": [], "forbidFamilies": [], "forbidRsa": false, "paths": [] }
+Config (${CONFIG_FILE}): { "allowDirs": [], "allowFiles": [], "forbid": [], "forbidFamilies": [], "forbidRsa": false, "forbidQuantumVulnerable": false, "baseline": "", "paths": [] }
 Flags given on the command line replace the same key from the config file.
 Suppress one site with a comment containing "cupel: ignore" on or directly above the line.
 
@@ -44,6 +56,11 @@ const OPTIONS = {
   forbid: { type: "string", multiple: true },
   "forbid-family": { type: "string", multiple: true },
   "forbid-rsa": { type: "boolean" },
+  "forbid-quantum-vulnerable": { type: "boolean" },
+  cbom: { type: "boolean" },
+  sarif: { type: "boolean" },
+  "write-baseline": { type: "string" },
+  baseline: { type: "string" },
   config: { type: "string" },
   help: { type: "boolean" },
 };
@@ -71,14 +88,14 @@ export const isRsa = (algorithm) => RSA_IDS.has(classifyAlgorithm(algorithm)?.id
  * Pure: findings outside the allowances. With `forbid` / `forbidFamilies` / `forbidRsa` set, only
  * findings using one of those algorithms or families count; with neither, every finding does.
  */
-export function findViolations(findings, { forbid = [], forbidFamilies = [], forbidRsa = false, allowDirs = [], allowFiles = [] }) {
+export function findViolations(findings, { forbid = [], forbidFamilies = [], forbidRsa = false, forbidQuantumVulnerable = false, allowDirs = [], allowFiles = [] }) {
   const algs = new Set(forbid.map(normaliseAlgorithm));
   const dirs = allowDirs.map(normDir);
   const files = allowFiles.map(parseAllowFile);
-  const narrowed = algs.size > 0 || forbidFamilies.length > 0 || forbidRsa;
+  const narrowed = algs.size > 0 || forbidFamilies.length > 0 || forbidRsa || forbidQuantumVulnerable;
   return findings.filter((f) => {
     if (isAllowed(f, dirs, files)) return false;
-    return !narrowed || algs.has(f.algorithm) || forbidFamilies.includes(f.family) || (forbidRsa && isRsa(f.algorithm));
+    return !narrowed || algs.has(f.algorithm) || forbidFamilies.includes(f.family) || (forbidRsa && isRsa(f.algorithm)) || (forbidQuantumVulnerable && f.quantum === "vulnerable");
   });
 }
 
@@ -102,7 +119,45 @@ function loadConfig(cwd, explicit) {
   if (cfg.forbidRsa !== undefined && typeof cfg.forbidRsa !== "boolean") {
     throw new Error(`${path.basename(file)}: "forbidRsa" must be true or false`);
   }
+  if (cfg.forbidQuantumVulnerable !== undefined && typeof cfg.forbidQuantumVulnerable !== "boolean") {
+    throw new Error(`${path.basename(file)}: "forbidQuantumVulnerable" must be true or false`);
+  }
+  if (cfg.baseline !== undefined && typeof cfg.baseline !== "string") {
+    throw new Error(`${path.basename(file)}: "baseline" must be a file path string`);
+  }
   return cfg;
+}
+
+const fail = (err, msg) => {
+  err(msg);
+  return 2;
+};
+
+/** The rule set: command-line flags replace the same key from the config file. */
+function buildRules(values, cfg) {
+  return {
+    allowDirs: values.allow ?? cfg.allowDirs ?? [],
+    allowFiles: values["allow-file"] ?? cfg.allowFiles ?? [],
+    forbid: values.forbid ?? cfg.forbid ?? [],
+    forbidFamilies: values["forbid-family"] ?? cfg.forbidFamilies ?? [],
+    forbidRsa: values["forbid-rsa"] ?? cfg.forbidRsa ?? false,
+    forbidQuantumVulnerable: values["forbid-quantum-vulnerable"] ?? cfg.forbidQuantumVulnerable ?? false,
+  };
+}
+
+/** Returns an error message for a bad flag combination, else null. */
+function validateFlags(values, rules) {
+  const badFamily = rules.forbidFamilies.find((f) => !FAMILIES.includes(f));
+  if (badFamily) return `unknown family "${badFamily}" (expected ${FAMILIES.join(", ")})\n\n${USAGE}`;
+  if ([values.json, values.cbom, values.sarif].filter(Boolean).length > 1) return "choose one of --json, --cbom, --sarif";
+  if (values.baseline && !values.check) return "--baseline only applies together with --check";
+  return null;
+}
+
+/** Violations after allowances, forbids and (when given) the baseline. */
+function violationsFor(report, rules, baseline, cwd) {
+  const violations = findViolations(report.findings, rules);
+  return baseline ? newFindings(violations, baseline, cwd) : violations;
 }
 
 /** Run the CLI. Returns the exit code; writes through `out`/`err`. */
@@ -111,8 +166,7 @@ export function main(argv, { cwd = process.cwd(), out = console.log, err = conso
   try {
     parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true });
   } catch (e) {
-    err(`${e.message}\n\n${USAGE}`);
-    return 2;
+    return fail(err, `${e.message}\n\n${USAGE}`);
   }
   const { values, positionals } = parsed;
   if (values.help) {
@@ -123,44 +177,46 @@ export function main(argv, { cwd = process.cwd(), out = console.log, err = conso
   try {
     cfg = loadConfig(cwd, values.config);
   } catch (e) {
-    err(`cupel: ${e.message}`);
-    return 2;
+    return fail(err, `cupel: ${e.message}`);
   }
-  const rules = {
-    allowDirs: values.allow ?? cfg.allowDirs ?? [],
-    allowFiles: values["allow-file"] ?? cfg.allowFiles ?? [],
-    forbid: values.forbid ?? cfg.forbid ?? [],
-    forbidFamilies: values["forbid-family"] ?? cfg.forbidFamilies ?? [],
-    forbidRsa: values["forbid-rsa"] ?? cfg.forbidRsa ?? false,
-  };
-  const badFamily = rules.forbidFamilies.find((f) => !FAMILIES.includes(f));
-  if (badFamily) {
-    err(`unknown family "${badFamily}" (expected ${FAMILIES.join(", ")})\n\n${USAGE}`);
-    return 2;
-  }
+  const rules = buildRules(values, cfg);
+  const bad = validateFlags(values, rules);
+  if (bad) return fail(err, bad);
   const roots = positionals.length > 0 ? positionals : cfg.paths?.length ? cfg.paths : ["."];
-  const crypto = Boolean(values.crypto || values.report || values.check);
-  let report;
+  const crypto = Boolean(values.crypto || values.report || values.check || values.cbom || values.sarif || values["write-baseline"]);
   try {
-    report = scanRoots(roots, { cwd, crypto, mentions: !values["no-mentions"] });
+    const report = scanRoots(roots, { cwd, crypto, mentions: !values["no-mentions"] });
+    const baselineFile = values.baseline ?? (values.check ? cfg.baseline : undefined);
+    const baseline = baselineFile ? loadBaseline(baselineFile, cwd) : null;
+    return dispatch(values, report, rules, baseline, { cwd, out, err });
   } catch (e) {
-    err(`cupel: ${e.message}`);
-    return 2;
+    return fail(err, `cupel: ${e.message}`);
   }
-  if (!values.check) {
-    if (values.json) out(formatJson(report));
-    else out(values.report || values.crypto ? formatReport(report) : formatText(report));
-    return 0;
-  }
-  return runCheck(report, rules, { out, err });
 }
 
-function runCheck(report, rules, { out, err }) {
-  const violations = findViolations(report.findings, rules);
+function dispatch(values, report, rules, baseline, { cwd, out, err }) {
+  if (values["write-baseline"]) {
+    const n = writeBaseline(values["write-baseline"], report.findings, cwd);
+    out(`cupel: wrote baseline ${values["write-baseline"]} (${n} findings)`);
+    return 0;
+  }
+  const violations = values.check ? violationsFor(report, rules, baseline, cwd) : null;
+  if (values.cbom) out(JSON.stringify(toCbom(report), null, 2));
+  else if (values.sarif) out(JSON.stringify(toSarif(violations ?? report.findings, { cwd }), null, 2));
+  else if (values.json && !values.check) out(formatJson(report));
+  else if (!values.check) out(values.report || values.crypto ? formatReport(report) : formatText(report));
+  if (!values.check) return 0;
+  // Machine-readable stdout stays clean: human lines go to stderr when JSON/SARIF/CBOM owns stdout.
+  const machine = values.cbom || values.sarif;
+  return runCheck(report, violations, baseline, { out: machine ? err : out, err });
+}
+
+function runCheck(report, violations, baseline, { out, err }) {
   for (const k of report.skipped) err(`cupel: skipped ${k.file}: ${k.reason}`);
   for (const e of report.errors) err(`cupel: ERROR ${e.file}: ${e.message}`);
   for (const v of violations) out(`${v.file}:${v.line}  ${v.primitive}  ${v.algorithm}  [${v.family}]`);
   if (violations.length > 0 || report.errors.length > 0) return 1;
-  out(`cupel: pass (${report.filesScanned} files, ${report.findings.length} call sites, none outside allowances)`);
+  const note = baseline ? "none new beyond the baseline" : "none outside allowances";
+  out(`cupel: pass (${report.filesScanned} files, ${report.findings.length} call sites, ${note})`);
   return 0;
 }

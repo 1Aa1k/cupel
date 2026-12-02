@@ -14,6 +14,7 @@
  */
 import { readdirSync, readFileSync, statSync, lstatSync } from "node:fs";
 import path from "node:path";
+import { quantumOf } from "./quantum.mjs";
 
 export const EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]);
 export const SKIP_DIRS = new Set(["node_modules", ".next", "dist", "build", "coverage", ".git"]);
@@ -45,6 +46,8 @@ export const FAMILIES = Object.freeze(["public-key", "symmetric", "hash", "kdf"]
 const AES_NAME = String.raw`aes(?:[-_]?(?:128|192|256))?(?:[-_](?:gcm|cbc|ctr|ecb|ccm|ocb|cfb\d*|ofb|kw|xts|wrap|siv))?`;
 const JWT_ALG = String.raw`(?:RS|ES|PS|HS)(?:256|384|512)|ES256K|EdDSA`;
 export const ALGORITHM_TABLE = Object.freeze([
+  // Post-quantum (FIPS 203/204/205 and their pre-standard names). Still `public-key` family: they are public-key schemes.
+  { id: "pqc", match: String.raw`ml-?kem(?:-?\d+)?|ml-?dsa(?:-?\d+)?|slh-?dsa[\w-]*|kyber(?:-?\d+)?|dilithium(?:-?\d+)?|sphincs\+?[\w-]*`, family: "public-key", category: null },
   { id: "rsa-encryption", match: String.raw`rsa-?oaep\w*|rsaes[\w-]*`, family: "public-key", category: "encryption" },
   { id: "rsa-signature", match: String.raw`rsassa[\w-]*|rsa-pss|rsa-(?:sha|md|ripemd)[\w-]*|sha\d+withrsaencryption|(?:rs|ps)(?:256|384|512)`, family: "public-key", category: "signature" },
   { id: "rsa", match: String.raw`rsa(?:-?\d{3,5})?`, family: "public-key", category: null },
@@ -64,7 +67,7 @@ export const ALGORITHM_TABLE = Object.freeze([
   { id: "hash", match: null, family: "hash", category: "hash" }, // match filled from HASH_NAME below
 ]);
 /** Strings worth reporting as a bare MENTION (comment, header name, constant) rather than a call. */
-export const MENTION_TERMS = String.raw`ed25519|ed448|x25519|x448|ecdsa|ecdh|secp256[kr]1|prime256v1|rsa-?oaep|rsa-?pss|rsassa-pkcs1-v1_5|rsa|aes-(?:128|192|256)-(?:gcm|cbc|ctr|ecb|ccm)|aes-(?:gcm|cbc|ctr)|chacha20-poly1305`;
+export const MENTION_TERMS = String.raw`ed25519|ed448|x25519|x448|ecdsa|ecdh|secp256[kr]1|prime256v1|rsa-?oaep|rsa-?pss|rsassa-pkcs1-v1_5|rsa|aes-(?:128|192|256)-(?:gcm|cbc|ctr|ecb|ccm)|aes-(?:gcm|cbc|ctr)|chacha20-poly1305|ml-?kem|ml-?dsa|slh-?dsa|kyber|dilithium|sphincs\+?`;
 const MENTION_RE = new RegExp(String.raw`(?<![A-Za-z0-9])(?:${MENTION_TERMS})(?![A-Za-z0-9])`, "gi");
 
 const COMPILED_TABLE = ALGORITHM_TABLE.map((row) => ({
@@ -194,7 +197,7 @@ function isIgnored(lines, index) {
 }
 
 function makeFinding(file, line, prim, algorithm, row) {
-  const hit = row === undefined ? classifyAlgorithm(algorithm) : row;
+  const hit = row === undefined ? classifyAlgorithm(algorithm === "n/a" ? prim.name : algorithm) : row;
   return {
     file,
     line,
@@ -202,6 +205,7 @@ function makeFinding(file, line, prim, algorithm, row) {
     algorithm,
     family: prim.family ?? hit?.family ?? "unknown",
     category: prim.category ?? hit?.category ?? prim.fallbackCategory ?? "unknown",
+    quantum: quantumOf(hit, algorithm === "n/a" ? prim.name : algorithm),
   };
 }
 
@@ -370,7 +374,8 @@ function findMentions(lines, file, findings) {
       const algorithm = m[0].toLowerCase();
       if (seen.has(algorithm)) continue;
       seen.add(algorithm);
-      mentions.push({ file, line: index + 1, algorithm, family: classifyAlgorithm(algorithm)?.family ?? "unknown" });
+      const row = classifyAlgorithm(algorithm);
+      mentions.push({ file, line: index + 1, algorithm, family: row?.family ?? "unknown", quantum: quantumOf(row, algorithm) });
     }
   });
   return mentions;
@@ -510,6 +515,7 @@ export function summarise(report) {
     byPrimitive: countBy(report.findings, "primitive"),
     byFamily: countBy(report.findings, "family"),
     byCategory: countBy(report.findings, "category"),
+    byQuantum: countBy(report.findings, "quantum"),
     mentions: (report.mentions ?? []).length,
     skipped: report.skipped.length,
     errors: report.errors.length,

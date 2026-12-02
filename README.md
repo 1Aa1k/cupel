@@ -51,23 +51,28 @@ By risk family:
   hash: 2
   kdf: 1
 
+By quantum status:
+  vulnerable: 2
+  weak: 1
+  safe: 3
+
 public-key (2):
-  src/app/signing.ts:3  generateKeyPair  ed25519  [signature]
-  src/app/signing.ts:6  createSign  rsa-sha256  [signature]
+  src/app/signing.ts:3  generateKeyPair  ed25519  [signature]  quantum:vulnerable
+  src/app/signing.ts:6  createSign  rsa-sha256  [signature]  quantum:vulnerable
 
 symmetric (1):
-  src/app/encrypt.ts:4  createCipheriv  aes-256-gcm  [encryption]
+  src/app/encrypt.ts:4  createCipheriv  aes-256-gcm  [encryption]  quantum:safe
 
 hash (2):
-  src/app/digest.ts:3  createHash  sha1  [hash]
-  src/crypto/helper.ts:4  createHash  sha256  [hash]
+  src/app/digest.ts:3  createHash  sha1  [hash]  quantum:weak
+  src/crypto/helper.ts:4  createHash  sha256  [hash]  quantum:safe
 
 kdf (1):
-  src/app/password.ts:3  scrypt  scrypt  [key-derivation]
+  src/app/password.ts:3  scrypt  scrypt  [key-derivation]  quantum:safe
 
 Mentions (algorithm named, no call on that line; not counted above):
-  src/app/notes.ts:1  ed25519  [public-key]
-  src/app/notes.ts:1  rsa  [public-key]
+  src/app/notes.ts:1  ed25519  [public-key]  quantum:vulnerable
+  src/app/notes.ts:1  rsa  [public-key]  quantum:vulnerable
 ```
 
 `--check` fails when a call site sits outside the allowed places. Here `cupel.config.json` allows `src/crypto`, so only the helper passes:
@@ -117,6 +122,11 @@ src/app/signing.ts:6  createSign  rsa-sha256  [public-key]
 | `--forbid <alg>` | With `--check`, fail only on this algorithm, repeatable |
 | `--forbid-family <family>` | With `--check`, fail only on this family (`public-key`, `symmetric`, `hash`, `kdf`), repeatable |
 | `--forbid-rsa` | With `--check`, fail on any RSA form: `rsa`, `rsa-sha256`, `RS256`/`PS256`, `rsa-oaep`, `rsa-pss`, `sha256WithRSAEncryption`, `publicEncrypt`/`privateDecrypt` |
+| `--forbid-quantum-vulnerable` | With `--check`, fail on any quantum-vulnerable algorithm; ORs with the other `--forbid` flags |
+| `--cbom` | Print a CycloneDX 1.6 CBOM (JSON) of the algorithms found (implies `--crypto`) |
+| `--sarif` | Print SARIF 2.1.0 for GitHub code scanning (implies `--crypto`) |
+| `--write-baseline <file>` | Write the current findings to a baseline file and exit 0 |
+| `--baseline <file>` | With `--check`, fail only on findings not in the baseline |
 | `--config <file>` | Config file (default `./cupel.config.json`) |
 
 Exit codes: 0 ok, 1 violations or scan errors in `--check`, 2 bad usage.
@@ -134,11 +144,69 @@ Suppress a single site with a comment containing `cupel: ignore` on the same lin
   "forbid": [],
   "forbidFamilies": [],
   "forbidRsa": false,
+  "forbidQuantumVulnerable": false,
+  "baseline": "cupel-baseline.json",
   "paths": ["src"]
 }
 ```
 
 `allowDirs` is where your crypto helper module lives. With no `--forbid`, `--forbid-family` or `--forbid-rsa` (`"forbidRsa": true`), every call site outside the allowances fails the check.
+
+## Quantum labels
+
+Every call site and mention carries a `quantum` field, shown in `--report` ("By quantum status") and in `--json`:
+
+| Label | Meaning | Examples |
+| --- | --- | --- |
+| `vulnerable` | Broken by a large quantum computer | RSA (all forms), DSA, ECDSA, EdDSA/Ed25519, DH, ECDH, X25519, `publicEncrypt`/`privateDecrypt`, JWT `RS*`/`PS*`/`ES*`/`EdDSA` |
+| `safe` | No known quantum break at this size | ML-KEM, ML-DSA, SLH-DSA (and Kyber, Dilithium, SPHINCS+), SHA-2/SHA-3/BLAKE with 256+ bit output, AES-192/256, ChaCha20, HMAC-SHA2, scrypt, argon2, bcrypt, PBKDF2, HKDF |
+| `weakened` | Reduced margin under Grover | AES-128, SHA-224, RIPEMD-160 |
+| `weak` | Classically weak, quantum aside | MD4, MD5, SHA-1, DES/3DES, RC4, Blowfish |
+| `unknown` | Algorithm is `dynamic` or not in the table | `createHash(name)` |
+
+The table is one exported map (`QUANTUM_BY_ID` in `src/quantum.mjs`). The public-key dates come from [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final): quantum-vulnerable public-key algorithms are deprecated after 2030 and disallowed after 2035.
+
+`--check --forbid-quantum-vulnerable` fails on every `vulnerable` site. It ORs with `--forbid`, `--forbid-family` and `--forbid-rsa`, and can be set in the config as `"forbidQuantumVulnerable": true`. Post-quantum algorithms stay in the `public-key` family, so `--forbid-family public-key` also flags them; use `--forbid-quantum-vulnerable` to gate on risk.
+
+## CBOM (CycloneDX 1.6)
+
+`cupel --cbom src > cbom.json` prints a [CycloneDX 1.6](https://cyclonedx.org/docs/1.6/json/) Cryptography Bill of Materials. One `cryptographic-asset` component per unique algorithm (`assetType: "algorithm"`), with `algorithmProperties` (`primitive`, `cryptoFunctions`, and `parameterSetIdentifier`, `curve`, `mode`, `padding`, `classicalSecurityLevel`, `nistQuantumSecurityLevel` where the name states or implies them) and `evidence.occurrences` listing each call site's file and line. The quantum label rides along as the `cupel:quantum` property. Call sites whose algorithm is `dynamic` have nothing to list; their count is in `metadata.properties` as `cupel:unresolvedCallSites`. Bare mentions are not included. The test suite validates the output against the official CycloneDX 1.6 JSON schema (Apache-2.0, copied to `test/schemas/`).
+
+## SARIF and GitHub code scanning
+
+`cupel --sarif` prints SARIF 2.1.0. Rules are `cupel.<family>.<quantum>`; each result has a relative file URI and start line, level `warning` for quantum-vulnerable or weak algorithms and `note` otherwise, and a line-number-free fingerprint so alerts survive code moving. With `--check` (and any `--forbid*` / `--baseline` flags) only the findings that `--check` would fail are emitted, and the exit code is 1 when there are any; without `--check` every call site is emitted.
+
+```yaml
+name: cupel
+on: [push, pull_request]
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npx github:1Aa1k/cupel --sarif --check --forbid-quantum-vulnerable > cupel.sarif
+        continue-on-error: true
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: cupel.sarif
+```
+
+## Baseline gate
+
+Adopt the check on a codebase that already has findings without fixing them all first:
+
+```sh
+cupel --write-baseline cupel-baseline.json src      # accept what is there today
+cupel --check --forbid-quantum-vulnerable --baseline cupel-baseline.json src   # fail only on new findings
+```
+
+Each finding is fingerprinted from file + primitive + algorithm + the whitespace-normalised text of its line, never the line number, so moved or re-indented code stays matched. Matching is one-for-one: a copy-pasted duplicate of a baselined call is new, and so is the same call in another file. Fingerprints are hashes, so the baseline file holds no source text. `"baseline": "<file>"` in `cupel.config.json` does the same as `--baseline`. A baseline that is not valid JSON of the expected shape (`{"version": 1, "findings": [{"fingerprint": "<32 hex>", ...}]}`) is rejected with exit code 2. Commit the baseline and shrink it over time by regenerating it.
 
 ## CI
 
@@ -163,6 +231,9 @@ Cupel is line-based pattern matching, not a parser. It does not build a syntax t
 - A "mention" is an algorithm name on a line with no call finding. It is a pointer, not a call site.
 - JWT algorithms are only read from `alg:` / `algorithm:` / `algorithms: [...]` string literals near jose and jsonwebtoken calls.
 - Files with a NUL byte, files over 2 MB, and files with a line over 20,000 characters (minified bundles) are skipped and listed as skipped. Symlinks are not followed. `node_modules`, `dist`, `build`, `coverage` and `.next` are not scanned.
+- Quantum labels come from the algorithm name only. Key sizes, curves and parameters that are not in the name are not seen (`generateKeyPair("rsa")` is `vulnerable` at any modulus length; bare `AES-GCM` from Web Crypto is `unknown`). A `dynamic` algorithm is `unknown`, never guessed. A `safe` label means the name carries no known quantum break, not that the call is used correctly.
+- The CBOM lists algorithms found by name; it is an inventory, not a certified assessment, and carries no certificate or key material.
+- Baseline fingerprints change when the text of the call line changes, so an edited line reads as new.
 - Only `.ts .tsx .js .jsx .mjs .cjs .mts .cts` files are read.
 
 Treat a pass as "no known pattern found", not as proof that no crypto call exists.
