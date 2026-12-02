@@ -1,6 +1,6 @@
 # Cupel
 
-Find every crypto call in your JS/TS codebase so you can swap any algorithm fast: hashes, signatures, encryption.
+Find every crypto call in your JS/TS, Python, Go and Java codebase so you can swap any algorithm fast: hashes, signatures, encryption.
 
 Cupel walks your source tree and lists each place that hashes, signs, verifies, encrypts, exchanges keys or derives keys. Every call site gets a file, a line, the primitive, the algorithm it names, and a family: `public-key`, `symmetric`, `hash` or `kdf`. With `--check` it fails CI when a call appears outside the directories where you expect crypto to live (your own helper module), so algorithm choices stay in one place.
 
@@ -219,6 +219,19 @@ GitHub Actions step:
 - run: npx github:1Aa1k/cupel --check
 ```
 
+## Languages
+
+The language is picked by file extension. Every language reports the same fields, families and quantum labels, so `--check`, `--forbid-rsa`, `--forbid-quantum-vulnerable`, `--cbom`, `--sarif` and the baseline gate work unchanged on a mixed repo.
+
+| Language | Extensions | Recognised |
+| --- | --- | --- |
+| JS / TS | `.ts .tsx .js .jsx .mjs .cjs .mts .cts` | `node:crypto`, Web Crypto `subtle`, `jsonwebtoken` / `jose` |
+| Python | `.py` | `hashlib`, `hmac`, `cryptography.hazmat` (rsa, ec, ed25519, x25519, padding, Cipher, AESGCM, ChaCha20Poly1305, PBKDF2HMAC, Scrypt, HKDF), PyJWT `jwt.encode` / `jwt.decode` `algorithm=`, pycryptodome `Crypto.*` |
+| Go | `.go` | `crypto/sha1 sha256 sha512 md5`, `sha3`, `hmac`, `rsa`, `ecdsa`, `ed25519`, `ecdh`, `elliptic`, `aes`, `cipher.NewGCM`, `crypto/mlkem`, `golang.org/x/crypto` (argon2, scrypt, pbkdf2, hkdf, bcrypt, chacha20poly1305), golang-jwt `SigningMethodRS256` etc. |
+| Java | `.java` | `MessageDigest`, `Mac`, `Signature`, `Cipher`, `KeyPairGenerator`, `KeyAgreement`, `KEM`, `KeyGenerator`, `SecretKeyFactory` `.getInstance("...")`, jjwt `SignatureAlgorithm.RS256` and `Jwts.SIG.RS256` |
+
+Skipped directories: `node_modules`, `.next`, `dist`, `build`, `coverage`, `.git`, `venv`, `.venv`, `__pycache__`, `vendor`, `target`. The `cupel: ignore` comment marker works in every language (`# cupel: ignore` in Python, `// cupel: ignore` elsewhere).
+
 ## Limits
 
 Cupel is line-based pattern matching, not a parser. It does not build a syntax tree or follow data flow. In practice:
@@ -230,11 +243,11 @@ Cupel is line-based pattern matching, not a parser. It does not build a syntax t
 - `crypto.sign` / `crypto.verify` take their algorithm from the key, so they read `dynamic`. A hint is added when the file names exactly one public-key algorithm.
 - A "mention" is an algorithm name on a line with no call finding. It is a pointer, not a call site.
 - JWT algorithms are only read from `alg:` / `algorithm:` / `algorithms: [...]` string literals near jose and jsonwebtoken calls.
-- Files with a NUL byte, files over 2 MB, and files with a line over 20,000 characters (minified bundles) are skipped and listed as skipped. Symlinks are not followed. `node_modules`, `dist`, `build`, `coverage` and `.next` are not scanned.
+- Files with a NUL byte, files over 2 MB, and files with a line over 20,000 characters (minified bundles) are skipped and listed as skipped. Symlinks are not followed. `node_modules`, `dist`, `build`, `coverage` and `.next` are not scanned (see the last bullet for the other languages).
 - Quantum labels come from the algorithm name only. Key sizes, curves and parameters that are not in the name are not seen (`generateKeyPair("rsa")` is `vulnerable` at any modulus length; bare `AES-GCM` from Web Crypto is `unknown`). A `dynamic` algorithm is `unknown`, never guessed. A `safe` label means the name carries no known quantum break, not that the call is used correctly.
 - The CBOM lists algorithms found by name; it is an inventory, not a certified assessment, and carries no certificate or key material.
 - Baseline fingerprints change when the text of the call line changes, so an edited line reads as new.
-- Only `.ts .tsx .js .jsx .mjs .cjs .mts .cts` files are read.
+- Only the extensions in the Languages table are read. Python, Go and Java do not follow aliased imports (`from hashlib import sha256`, `import sha "crypto/sha256"`); Go and Python selectors must appear as written (`sha256.Sum256(`, `hashlib.sha256(`). Java only resolves string-literal algorithm names; constants and variables read `dynamic`. `venv`, `.venv`, `__pycache__`, `vendor` and `target` are not scanned either.
 
 Treat a pass as "no known pattern found", not as proof that no crypto call exists.
 

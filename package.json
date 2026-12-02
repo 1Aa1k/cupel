@@ -1,6 +1,6 @@
 {
   "name": "cupel",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Find every crypto call in your JS/TS codebase so you can swap any algorithm fast: hashes, signatures, encryption.",
   "type": "module",
   "bin": {

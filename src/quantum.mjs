@@ -38,7 +38,7 @@ export const QUANTUM_BY_ID = Object.freeze({
   kdf: "safe",
 });
 
-const SHA2_RE = /^sha(224|256|384|512)(224|256)?$/;
+const SHA2_RE = /^sha(224|256|384|512)[/-]?(224|256)?$/;
 const SHA3_RE = /^sha3-?(\d+)$/;
 const KEY_BITS_RE = /(?:^|[-_])(128|192|256)(?![0-9])/;
 const WEAK_LEGACY_RE = /^(?:3?des|des3|des-|rc4|bf-|blowfish)/i;
